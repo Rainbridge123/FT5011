@@ -1,0 +1,11 @@
+/*
+!/.gitignore
+!/Code/
+
+/Code/*
+!/Code/scripts/
+!/Code/scripts/**
+!/Code/src/
+!/Code/src/**
+!/Code/README.md
+!/Code/requirements.txt

@@ -1,0 +1,2 @@
+rows_raw,rows_after_drop_missing_loan_id,raw_unique_loans,eligible_loans,min_total_months_required,duplicate_loan_month_rows
+3404834,3404834,36679,33223,36,0

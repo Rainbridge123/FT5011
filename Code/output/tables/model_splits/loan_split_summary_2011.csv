@@ -1,0 +1,4 @@
+split,loans,positive_loans,positive_rate,loan_share,split_mode,random_state
+train,23255,728,0.03130509567834874,0.699966890407248,random_stratified,42
+validation,4984,156,0.03130016051364366,0.15001655479637602,random_stratified,42
+test,4984,156,0.03130016051364366,0.15001655479637602,random_stratified,42

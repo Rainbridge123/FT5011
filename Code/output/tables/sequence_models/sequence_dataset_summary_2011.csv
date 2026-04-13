@@ -1,0 +1,2 @@
+loans,sequence_shape,static_shape,positive_loans,positive_rate,sequence_numeric_features,static_numeric_features,static_categorical_features,skipped_loans
+33223,"(33223, 24, 8)","(33223, 25)",1040,0.031303614377975464,8,10,15,0
