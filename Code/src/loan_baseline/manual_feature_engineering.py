@@ -459,16 +459,142 @@ def build_manual_feature_table(
     return feature_table
 
 
+def prepare_feature_window_from_target(
+    monthly_df: pd.DataFrame,
+    target_df: pd.DataFrame,
+    config: WindowConfig | None = None,
+) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    if config is None:
+        config = WindowConfig()
+
+    monthly_required = {
+        "loan_sequence_number",
+        "svcg_monthly_reporting_period",
+        "svcg_current_loan_delinquency_status",
+    }
+    missing_monthly = sorted(monthly_required - set(monthly_df.columns))
+    if missing_monthly:
+        raise KeyError(f"Missing required columns for manual feature construction: {missing_monthly}")
+
+    target_required = {
+        "loan_sequence_number",
+        "sample_year",
+        "input_window_start_month",
+        "input_window_end_month",
+        "feature_window_record_count",
+        "y",
+        "y_60plus",
+        "y_90plus",
+    }
+    missing_target = sorted(target_required - set(target_df.columns))
+    if missing_target:
+        raise KeyError(f"Missing required columns in target dataset: {missing_target}")
+
+    work = monthly_df.copy()
+    work["loan_sequence_number"] = clean_string(work["loan_sequence_number"])
+    work = work[work["loan_sequence_number"].notna()].copy()
+
+    work["reporting_month"] = parse_mixed_date(work["svcg_monthly_reporting_period"])
+    work["delinquency_status_raw"] = clean_string(work["svcg_current_loan_delinquency_status"])
+    work["delinquency_status_num"] = pd.to_numeric(work["delinquency_status_raw"], errors="coerce")
+    work["delinquency_status_non_numeric"] = work["delinquency_status_raw"].notna() & work["delinquency_status_num"].isna()
+    if "sample_year" in work.columns:
+        work["sample_year"] = pd.to_numeric(work["sample_year"], errors="coerce").astype("Int64")
+
+    duplicate_mask = work.duplicated(subset=["loan_sequence_number", "reporting_month"], keep=False)
+    duplicate_rows = work.loc[duplicate_mask, ["loan_sequence_number", "reporting_month"]].copy()
+
+    work = work.sort_values(["loan_sequence_number", "reporting_month"]).drop_duplicates(
+        subset=["loan_sequence_number", "reporting_month"],
+        keep="last",
+    )
+
+    target = target_df.copy()
+    target["loan_sequence_number"] = clean_string(target["loan_sequence_number"])
+    target = target[target["loan_sequence_number"].notna()].copy()
+    target["sample_year"] = pd.to_numeric(target["sample_year"], errors="coerce").astype("Int64")
+    target["input_window_start_month"] = parse_mixed_date(target["input_window_start_month"])
+    target["input_window_end_month"] = parse_mixed_date(target["input_window_end_month"])
+    target["feature_window_record_count"] = pd.to_numeric(target["feature_window_record_count"], errors="coerce").astype("Int64")
+
+    target = target.drop_duplicates(subset=["loan_sequence_number", "sample_year"], keep="last").copy()
+
+    merge_keys = ["loan_sequence_number"]
+    if "sample_year" in work.columns:
+        merge_keys.append("sample_year")
+
+    target_window_cols = merge_keys + [
+        "input_window_start_month",
+        "input_window_end_month",
+        "feature_window_record_count",
+    ]
+    windowed = work.merge(target[target_window_cols], on=merge_keys, how="inner")
+    windowed = windowed[
+        windowed["reporting_month"].between(
+            windowed["input_window_start_month"],
+            windowed["input_window_end_month"],
+            inclusive="both",
+        )
+    ].copy()
+
+    windowed = windowed.sort_values(["loan_sequence_number", "reporting_month"]).copy()
+    windowed["month_index"] = windowed.groupby("loan_sequence_number").cumcount() + 1
+    windowed["window_type"] = "feature_window"
+
+    observed_counts = (
+        windowed.groupby("loan_sequence_number", as_index=False)
+        .agg(observed_feature_window_records=("month_index", "count"))
+    )
+    target_counts = target[["loan_sequence_number", "feature_window_record_count"]].copy()
+    count_check = observed_counts.merge(target_counts, on="loan_sequence_number", how="right")
+    count_check["has_complete_feature_window"] = (
+        count_check["observed_feature_window_records"].fillna(0).astype(int)
+        == count_check["feature_window_record_count"].fillna(0).astype(int)
+    )
+
+    complete_loan_ids = set(count_check.loc[count_check["has_complete_feature_window"], "loan_sequence_number"])
+    windowed = windowed[windowed["loan_sequence_number"].isin(complete_loan_ids)].copy()
+
+    diagnostics = {
+        "overview": pd.DataFrame(
+            [
+                {
+                    "rows_raw": len(monthly_df),
+                    "rows_after_drop_missing_loan_id": len(work),
+                    "raw_unique_loans": monthly_df["loan_sequence_number"].nunique(dropna=True),
+                    "eligible_loans": len(target),
+                    "min_total_months_required": config.min_total_months,
+                    "duplicate_loan_month_rows": len(duplicate_rows),
+                    "matched_feature_loans": len(complete_loan_ids),
+                }
+            ]
+        ),
+        "target_loan_summary": target,
+        "feature_window_count_check": count_check,
+        "duplicate_rows": duplicate_rows,
+    }
+    return windowed, diagnostics
+
+
 def build_baseline_dataset(
     monthly_df: pd.DataFrame,
+    target_df: pd.DataFrame,
     config: WindowConfig | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, pd.DataFrame]]:
     if config is None:
         config = WindowConfig()
 
-    windowed_df, diagnostics = prepare_windowed_panel(monthly_df=monthly_df, config=config)
+    windowed_df, diagnostics = prepare_feature_window_from_target(
+        monthly_df=monthly_df,
+        target_df=target_df,
+        config=config,
+    )
     feature_table = build_manual_feature_table(windowed_df=windowed_df, config=config)
-    target_table = build_target_table(windowed_df=windowed_df, config=config)
+
+    target_table = target_df.copy()
+    target_table["loan_sequence_number"] = clean_string(target_table["loan_sequence_number"])
+    if "sample_year" in target_table.columns:
+        target_table["sample_year"] = pd.to_numeric(target_table["sample_year"], errors="coerce").astype("Int64")
 
     target_merge_table = target_table.drop(columns=["feature_window_record_count"], errors="ignore")
     model_df = feature_table.merge(target_merge_table, on=["loan_sequence_number", "sample_year"], how="inner")
